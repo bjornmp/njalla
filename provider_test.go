@@ -884,6 +884,149 @@ func TestProvider_DeleteRecords_WithoutID_FindExisting(t *testing.T) {
 	}
 }
 
+func TestProvider_DeleteRecords_WithoutID_MatchesTXTContent(t *testing.T) {
+	mockClient := newMockClient()
+	provider := newProviderWithMockClient(mockClient)
+
+	listResponse := listRecordsResponse{
+		Records: []njallaRecord{
+			{
+				ID:      "111",
+				Domain:  "example.com",
+				Type:    "TXT",
+				Name:    "_acme-challenge",
+				Content: "stale-token",
+				TTL:     120,
+			},
+			{
+				ID:      "222",
+				Domain:  "example.com",
+				Type:    "TXT",
+				Name:    "_acme-challenge",
+				Content: "target-token",
+				TTL:     120,
+			},
+		},
+	}
+
+	var removedID string
+	mockClient.setCallFunc(func(ctx context.Context, method string, params interface{}, result interface{}) error {
+		switch method {
+		case "list-records":
+			data, _ := json.Marshal(listResponse)
+			return json.Unmarshal(data, result)
+		case "remove-record":
+			req, ok := params.(removeRecordRequest)
+			if !ok {
+				t.Fatalf("Expected removeRecordRequest, got %T", params)
+			}
+			removedID = req.ID
+			return nil
+		default:
+			return fmt.Errorf("unexpected method: %s", method)
+		}
+	})
+
+	records, err := provider.DeleteRecords(context.Background(), "example.com", []libdns.Record{
+		libdns.RR{
+			Name: "_acme-challenge",
+			Type: "TXT",
+			Data: "target-token",
+			TTL:  120 * time.Second,
+		},
+	})
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("Expected 1 deleted record, got %d", len(records))
+	}
+	if removedID != "222" {
+		t.Errorf("Expected to remove matching TXT ID 222, got %q", removedID)
+	}
+}
+
+func TestProvider_DeleteRecords_WithoutIDAfterAppendRecordsRR(t *testing.T) {
+	mockClient := newMockClient()
+	provider := newProviderWithMockClient(mockClient)
+
+	var removedID string
+	mockClient.setCallFunc(func(ctx context.Context, method string, params interface{}, result interface{}) error {
+		switch method {
+		case "add-record":
+			return json.Unmarshal([]byte(`{
+				"id": "321",
+				"domain": "example.com",
+				"type": "TXT",
+				"name": "_acme-challenge",
+				"content": "target-token",
+				"ttl": 120
+			}`), result)
+		case "list-records":
+			return json.Unmarshal([]byte(`{
+				"records": [
+					{
+						"id": "320",
+						"domain": "example.com",
+						"type": "TXT",
+						"name": "_acme-challenge",
+						"content": "other-token",
+						"ttl": 120
+					},
+					{
+						"id": "321",
+						"domain": "example.com",
+						"type": "TXT",
+						"name": "_acme-challenge",
+						"content": "target-token",
+						"ttl": 120
+					}
+				]
+			}`), result)
+		case "remove-record":
+			req, ok := params.(removeRecordRequest)
+			if !ok {
+				t.Fatalf("Expected removeRecordRequest, got %T", params)
+			}
+			removedID = req.ID
+
+			return nil
+		default:
+			return fmt.Errorf("unexpected method: %s", method)
+		}
+	})
+
+	created, err := provider.AppendRecords(context.Background(), "example.com.", []libdns.Record{
+		libdns.RR{
+			Name: "_acme-challenge",
+			Type: "TXT",
+			Data: "target-token",
+			TTL:  120 * time.Second,
+		},
+	})
+	if err != nil {
+		t.Fatalf("AppendRecords failed: %v", err)
+	}
+	if len(created) != 1 {
+		t.Fatalf("Expected 1 created record, got %d", len(created))
+	}
+
+	// Simulate callers that pass only the portable DNS record data and drop
+	// provider-specific ID data from AppendRecords' returned record.
+	cleanupRecord := created[0].RR()
+	deleted, err := provider.DeleteRecords(context.Background(), "example.com.", []libdns.Record{cleanupRecord})
+	if err != nil {
+		t.Fatalf("DeleteRecords failed: %v", err)
+	}
+	if len(deleted) != 1 {
+		t.Fatalf("Expected 1 deleted record, got %d", len(deleted))
+	}
+	if removedID != "321" {
+		t.Errorf("Expected to remove matching TXT record ID 321, got %q", removedID)
+	}
+}
+
 func TestProvider_DeleteRecords_RecordNotFound(t *testing.T) {
 	mockClient := newMockClient()
 	provider := newProviderWithMockClient(mockClient)

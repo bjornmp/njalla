@@ -395,14 +395,14 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 		if id != "" {
 			recordMap[id] = records[i]
 		} else {
-			// We'll need to look these up by name/type
-			key := fmt.Sprintf("%s|%s", record.RR().Name, record.RR().Type)
+			// We'll need to look these up by the full record data.
+			key := recordMatchKey(record)
 			recordMap[key] = records[i]
 			idsNeeded = append(idsNeeded, key)
 		}
 	}
 
-	// Only fetch records if we need to find some by name/type
+	// Only fetch records if we need to find some by record data
 	if len(idsNeeded) > 0 {
 		// Use a shorter context timeout for this sub-operation
 		fetchCtx, fetchCancel := context.WithTimeout(ctx, 20*time.Second)
@@ -415,7 +415,7 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 
 		// Match records without IDs to existing records
 		for _, existingRecord := range existingRecords {
-			key := fmt.Sprintf("%s|%s", existingRecord.RR().Name, existingRecord.RR().Type)
+			key := recordMatchKey(existingRecord)
 
 			if _, needs := recordMap[key]; needs {
 				id := extractRecordID(existingRecord)
@@ -503,8 +503,13 @@ func extractRecordID(record libdns.Record) string {
 // Helper function to check if a string is likely a record ID
 func isRecordID(id string) bool {
 	// This is a simple check to avoid using non-ID keys
-	// Njalla IDs are typically not in the format "name|type"
+	// Njalla IDs are typically not in the format "name|type|data"
 	return !strings.Contains(id, "|")
+}
+
+func recordMatchKey(record libdns.Record) string {
+	rr := record.RR()
+	return fmt.Sprintf("%s|%s|%s", rr.Name, rr.Type, rr.Data)
 }
 
 // Interface guards
